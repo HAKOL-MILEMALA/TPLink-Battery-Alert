@@ -162,6 +162,86 @@
             android:text="הגדר הפעלה אוטומטית ברקע"
             android:layout_marginTop="8dp" />
 
+        <TextView
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:text="פתיחה אוטומטית עם הדלקת המכשיר"
+            android:textColor="#263746"
+            android:textSize="15sp"
+            android:textStyle="bold"
+            android:paddingTop="20dp"
+            android:paddingBottom="7dp" />
+
+        <LinearLayout
+            android:layout_width="match_parent"
+            android:layout_height="wrap_content"
+            android:orientation="vertical"
+            android:background="#FFFFFF"
+            android:padding="16dp">
+
+            <TextView
+                android:id="@+id/autoLaunchStatusText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="מאז ההתקנה לא נרשם אתחול של המכשיר."
+                android:textColor="#34495E"
+                android:textSize="14sp"
+                android:lineSpacingExtra="3dp"
+                android:paddingBottom="8dp" />
+
+            <Switch
+                android:id="@+id/launchOnBootSwitch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="פתח את האפליקציה כשהמכשיר נדלק"
+                android:textColor="#263746"
+                android:textSize="15sp"
+                android:paddingTop="8dp"
+                android:paddingBottom="8dp" />
+
+            <Switch
+                android:id="@+id/launchOnWakeSwitch"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="פתח את האפליקציה ביציאה ממצב שינה"
+                android:textColor="#263746"
+                android:textSize="15sp"
+                android:paddingBottom="8dp" />
+
+            <TextView
+                android:id="@+id/overlayPermissionText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="בודק הרשאות…"
+                android:textColor="#C0392B"
+                android:textSize="13sp"
+                android:lineSpacingExtra="2dp"
+                android:paddingTop="6dp"
+                android:paddingBottom="8dp" />
+
+            <Button
+                android:id="@+id/overlayPermissionButton"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:text="אשר הצגה מעל אפליקציות" />
+
+            <Button
+                android:id="@+id/bootDiagnosticsButton"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:text="בדיקת אתחול ואבחון"
+                android:layout_marginTop="8dp" />
+
+            <TextView
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="האפליקציה פותחת את המסך אחרי 3 שניות מהדלקה, וגם אחרי שינה של דקה ומעלה כשהניטור פעיל. אם מופיעה התראה במקום פתיחה, אשר את ההרשאה למעלה או את Autostart בהגדרות היצרן."
+                android:textColor="#708090"
+                android:textSize="12sp"
+                android:lineSpacingExtra="2dp"
+                android:paddingTop="10dp" />
+        </LinearLayout>
+
         <View
             android:layout_width="match_parent"
             android:layout_height="1dp"

@@ -14,7 +14,10 @@ import android.content.pm.ServiceInfo;
 import android.media.AudioAttributes;
 import android.net.Network;
 import android.os.Build;
+import android.os.Handler;
 import android.os.IBinder;
+import android.os.Looper;
+import android.os.SystemClock;
 import android.provider.Settings;
 
 import java.io.IOException;
@@ -43,12 +46,31 @@ public final class M7200MonitorService extends Service {
     private boolean loopStarted;
     private boolean wakeReceiverRegistered;
     private long lastWakeCheckAt;
+    private volatile long screenOffAtElapsed;
 
     private final BroadcastReceiver wakeReceiver = new BroadcastReceiver() {
         @Override
         public void onReceive(Context context, Intent intent) {
             if (intent == null || !isMonitoringEnabled()) return;
+
+            String action = intent.getAction();
+            if (Intent.ACTION_SCREEN_OFF.equals(action)) {
+                screenOffAtElapsed = SystemClock.elapsedRealtime();
+                return;
+            }
+
             requestWakeCheck();
+
+            if (Intent.ACTION_USER_PRESENT.equals(action)) {
+                AutoLaunchController.handleWake(M7200MonitorService.this, screenOffAtElapsed);
+            } else if (Intent.ACTION_SCREEN_ON.equals(action)) {
+                // Units without a lock screen may only send SCREEN_ON.
+                new Handler(Looper.getMainLooper()).postDelayed(
+                        () -> AutoLaunchController.handleWake(
+                                M7200MonitorService.this, screenOffAtElapsed),
+                        2_000L
+                );
+            }
         }
     };
 
@@ -58,6 +80,9 @@ public final class M7200MonitorService extends Service {
         createNotificationChannels();
         executor = createMonitorExecutor();
         registerWakeReceiver();
+        // Treat the service start as the beginning of a sleep period: a quick
+        // screen toggle right after a restart must not open the app.
+        screenOffAtElapsed = SystemClock.elapsedRealtime();
     }
 
     @Override
@@ -109,6 +134,7 @@ public final class M7200MonitorService extends Service {
 
     private void registerWakeReceiver() {
         IntentFilter filter = new IntentFilter();
+        filter.addAction(Intent.ACTION_SCREEN_OFF);
         filter.addAction(Intent.ACTION_SCREEN_ON);
         filter.addAction(Intent.ACTION_USER_PRESENT);
 

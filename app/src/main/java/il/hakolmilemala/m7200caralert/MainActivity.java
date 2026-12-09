@@ -17,6 +17,7 @@ import android.text.InputType;
 import android.view.View;
 import android.widget.Button;
 import android.widget.EditText;
+import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
@@ -30,6 +31,9 @@ public final class MainActivity extends Activity {
             "https://github.com/HAKOL-MILEMALA/TPLink-Battery-Alert";
     private static final int REQUEST_POST_NOTIFICATIONS = 4702;
 
+    /** Used by {@link AutoLaunchController} to avoid re-opening a visible app. */
+    public static volatile boolean isVisible;
+
     private EditText passwordInput;
     private TextView batteryPercentText;
     private TextView batteryUpdatedText;
@@ -38,9 +42,15 @@ public final class MainActivity extends Activity {
     private TextView updateStatusText;
     private Button checkUpdatesButton;
     private Button openUpdateBrowserButton;
+    private TextView autoLaunchStatusText;
+    private Switch launchOnBootSwitch;
+    private Switch launchOnWakeSwitch;
+    private TextView overlayPermissionText;
+    private Button overlayPermissionButton;
 
     private boolean pendingMonitoringStartAfterPermission;
     private boolean updateCheckInProgress;
+    private boolean syncingAutoLaunchSwitches;
     private UpdateChecker.UpdateInfo availableUpdate;
 
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -65,12 +75,18 @@ public final class MainActivity extends Activity {
         updateStatusText = findViewById(R.id.updateStatusText);
         checkUpdatesButton = findViewById(R.id.checkUpdatesButton);
         openUpdateBrowserButton = findViewById(R.id.downloadUpdateButton);
+        autoLaunchStatusText = findViewById(R.id.autoLaunchStatusText);
+        launchOnBootSwitch = findViewById(R.id.launchOnBootSwitch);
+        launchOnWakeSwitch = findViewById(R.id.launchOnWakeSwitch);
+        overlayPermissionText = findViewById(R.id.overlayPermissionText);
+        overlayPermissionButton = findViewById(R.id.overlayPermissionButton);
 
         Button startButton = findViewById(R.id.startButton);
         Button stopButton = findViewById(R.id.stopButton);
         Button githubButton = findViewById(R.id.githubButton);
         Button howToButton = findViewById(R.id.howToButton);
         Button backgroundSettingsButton = findViewById(R.id.backgroundSettingsButton);
+        Button bootDiagnosticsButton = findViewById(R.id.bootDiagnosticsButton);
 
         passwordInput.setInputType(InputType.TYPE_CLASS_TEXT | InputType.TYPE_TEXT_VARIATION_PASSWORD);
         appVersionText.setText("גרסה מותקנת: " + BuildConfig.VERSION_NAME);
@@ -82,6 +98,25 @@ public final class MainActivity extends Activity {
         backgroundSettingsButton.setOnClickListener(v -> openBackgroundPermissionSettings());
         checkUpdatesButton.setOnClickListener(v -> checkForUpdates(true));
         openUpdateBrowserButton.setOnClickListener(v -> openUpdateInBrowser());
+        overlayPermissionButton.setOnClickListener(v -> openOverlayPermissionSettings());
+        bootDiagnosticsButton.setOnClickListener(v -> showBootDiagnostics());
+
+        launchOnBootSwitch.setOnCheckedChangeListener((button, checked) -> {
+            if (syncingAutoLaunchSwitches) return;
+            AutoLaunchController.setLaunchOnBootEnabled(this, checked);
+            refreshAutoLaunchUi();
+            Toast.makeText(this, checked
+                    ? "האפליקציה תנסה להיפתח כשהמכשיר נדלק."
+                    : "הפתיחה האוטומטית בהדלקה כבויה.", Toast.LENGTH_SHORT).show();
+        });
+        launchOnWakeSwitch.setOnCheckedChangeListener((button, checked) -> {
+            if (syncingAutoLaunchSwitches) return;
+            AutoLaunchController.setLaunchOnWakeEnabled(this, checked);
+            refreshAutoLaunchUi();
+            Toast.makeText(this, checked
+                    ? "האפליקציה תנסה להיפתח אחרי שינה ממושכת, כשהניטור פעיל."
+                    : "הפתיחה האוטומטית ביציאה משינה כבויה.", Toast.LENGTH_SHORT).show();
+        });
 
         if (SecurePasswordStore.hasPassword(this)) {
             passwordInput.setHint("הסיסמה כבר שמורה. אפשר להשאיר ריק.");
@@ -89,6 +124,9 @@ public final class MainActivity extends Activity {
 
         openUpdateBrowserButton.setVisibility(View.GONE);
         updateStatusText.setText("אפשר לבדוק עדכונים בכל רגע. בנוסף מתבצעת בדיקה אוטומטית ברקע אחת לשבוע.");
+        refreshAutoLaunchUi();
+        handleAutoLaunchIntent(getIntent());
+        AutoLaunchController.clearOpenNotification(this);
         updateStatus();
         UpdateCheckScheduler.schedule(this);
 
@@ -109,8 +147,10 @@ public final class MainActivity extends Activity {
     @Override
     protected void onResume() {
         super.onResume();
+        isVisible = true;
         handler.removeCallbacks(refreshStatus);
         handler.post(refreshStatus);
+        refreshAutoLaunchUi();
 
         SharedPreferences monitorState = getSharedPreferences("monitor_state", MODE_PRIVATE);
         if (monitorState.getBoolean("monitor_enabled", false)) {
@@ -124,8 +164,16 @@ public final class MainActivity extends Activity {
 
     @Override
     protected void onPause() {
+        isVisible = false;
         handler.removeCallbacks(refreshStatus);
         super.onPause();
+    }
+
+    @Override
+    protected void onNewIntent(Intent intent) {
+        super.onNewIntent(intent);
+        setIntent(intent);
+        handleAutoLaunchIntent(intent);
     }
 
     @Override
@@ -293,7 +341,10 @@ public final class MainActivity extends Activity {
                 Toast.makeText(this, "החיבור נכשל: " + result, Toast.LENGTH_LONG).show();
             }
 
-            if (enabled) maybeAskForBackgroundPermission();
+            if (enabled) {
+                boolean askedForAutoLaunch = maybeAskForAutoLaunchPermission();
+                if (!askedForAutoLaunch) maybeAskForBackgroundPermission();
+            }
         }
     }
 
@@ -381,13 +432,93 @@ public final class MainActivity extends Activity {
         }
     }
 
+    private void handleAutoLaunchIntent(Intent intent) {
+        if (intent == null) return;
+        if (intent.getBooleanExtra(AutoLaunchController.EXTRA_OPENED_FROM_BOOT, false)) {
+            AutoLaunchController.confirmActivityShown(this, "boot");
+            intent.removeExtra(AutoLaunchController.EXTRA_OPENED_FROM_BOOT);
+        } else if (intent.getBooleanExtra(AutoLaunchController.EXTRA_OPENED_FROM_WAKE, false)) {
+            AutoLaunchController.confirmActivityShown(this, "wake");
+            intent.removeExtra(AutoLaunchController.EXTRA_OPENED_FROM_WAKE);
+        }
+    }
+
+    private void refreshAutoLaunchUi() {
+        if (autoLaunchStatusText == null) return;
+
+        syncingAutoLaunchSwitches = true;
+        launchOnBootSwitch.setChecked(AutoLaunchController.isLaunchOnBootEnabled(this));
+        launchOnWakeSwitch.setChecked(AutoLaunchController.isLaunchOnWakeEnabled(this));
+        syncingAutoLaunchSwitches = false;
+
+        autoLaunchStatusText.setText(AutoLaunchController.describeStatus(this));
+
+        boolean overlayGranted = AutoLaunchController.canDrawOverlays(this);
+        overlayPermissionText.setText(overlayGranted
+                ? "הרשאת ״הצגה מעל אפליקציות״ מאושרת. אנדרואיד יאפשר לאפליקציה להיפתח לבד."
+                : "חסרה הרשאת ״הצגה מעל אפליקציות״. באנדרואיד 10+ בלעדיה המערכת חוסמת פתיחה אוטומטית מהרקע.");
+        overlayPermissionText.setTextColor(overlayGranted ? 0xFF176B45 : 0xFFC0392B);
+        overlayPermissionButton.setText(overlayGranted ? "ההרשאה מאושרת" : "אשר הצגה מעל אפליקציות");
+        overlayPermissionButton.setEnabled(!overlayGranted);
+    }
+
+    private void openOverlayPermissionSettings() {
+        try {
+            AutoLaunchController.openOverlayPermissionSettings(this);
+            Toast.makeText(this,
+                    "אשר את ״הצגה מעל אפליקציות״ וחזור לאפליקציה.",
+                    Toast.LENGTH_LONG).show();
+        } catch (Exception error) {
+            Toast.makeText(this,
+                    "לא הצלחתי לפתוח את מסך ההרשאה. פתח הגדרות → אפליקציות → גישה מיוחדת.",
+                    Toast.LENGTH_LONG).show();
+        }
+    }
+
+    private void showBootDiagnostics() {
+        AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                .setTitle("בדיקת אתחול")
+                .setMessage(AutoLaunchController.describeDiagnostics(this))
+                .setPositiveButton("סגור", null);
+
+        if (!AutoLaunchController.canDrawOverlays(this)) {
+            builder.setNeutralButton("אשר הרשאה", (dialog, which) -> openOverlayPermissionSettings());
+        } else if (Build.VERSION.SDK_INT >= 34 && !AutoLaunchController.canUseFullScreenIntent(this)) {
+            builder.setNeutralButton("אשר התראת מסך מלא",
+                    (dialog, which) -> AutoLaunchController.openFullScreenIntentSettings(this));
+        }
+
+        builder.show();
+    }
+
+    private boolean maybeAskForAutoLaunchPermission() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.M) return false;
+        if (AutoLaunchController.canDrawOverlays(this)) return false;
+
+        SharedPreferences setup = getSharedPreferences("app_setup", MODE_PRIVATE);
+        if (setup.getBoolean("auto_launch_permission_prompted", false)) return false;
+        setup.edit().putBoolean("auto_launch_permission_prompted", true).apply();
+
+        new AlertDialog.Builder(this)
+                .setTitle("לפתוח את האפליקציה לבד כשהמכשיר נדלק?")
+                .setMessage("אנדרואיד 10 ואילך חוסם פתיחת אפליקציה מהרקע. "
+                        + "כדי שהאפליקציה תיפתח לבד בהדלקה וביציאה ממצב שינה, אשר לה "
+                        + "״הצגה מעל אפליקציות אחרות״. ההרשאה מקומית בלבד ואינה משנה דבר בנתב.")
+                .setPositiveButton("אשר הרשאה", (dialog, which) -> openOverlayPermissionSettings())
+                .setNegativeButton("אחר כך", null)
+                .setOnDismissListener(dialog -> maybeAskForBackgroundPermission())
+                .show();
+        return true;
+    }
+
     private void showSetupGuide() {
         String guide =
                 "1. התחבר לרשת ה-Wi-Fi של הנתב הנייד.\n\n" +
                 "2. הזן את סיסמת הניהול של הנתב — לא את סיסמת ה-Wi-Fi (אלא אם הן זהות).\n\n" +
                 "3. לחץ על ״שמור והפעל ניטור״. האפליקציה תבדוק מיד אם הצליחה להתחבר ולקרוא את אחוז הסוללה.\n\n" +
                 "4. אשר את הרשאת ההתראות ואת הבקשה לאפשר פעילות ברקע ללא הגבלות סוללה.\n\n" +
-                "5. בחלק מהמולטימדיות צריך לאפשר גם Autostart / הפעלה אוטומטית בהגדרות היצרן. אין באנדרואיד מסך אחיד להגדרה הזו.\n\n" +
+                "5. אשר ״הצגה מעל אפליקציות אחרות״ — זה מה שמאפשר לאפליקציה להיפתח לבד בהדלקת המכשיר ובחזרה משינה.\n\n" +
+                "6. בחלק מהמולטימדיות צריך לאפשר גם Autostart / הפעלה אוטומטית בהגדרות היצרן. אין באנדרואיד מסך אחיד להגדרה הזו.\n\n" +
                 "בכל כניסה לאפליקציה תתבצע קריאה חדשה. הניטור מנסה להתחדש אחרי אתחול ואחרי שהמסך מתעורר משינה.";
         new AlertDialog.Builder(this)
                 .setTitle("איך מתחילים?")
