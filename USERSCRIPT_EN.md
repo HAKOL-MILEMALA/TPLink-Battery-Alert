@@ -15,9 +15,9 @@ On first run, when launched from an HTTPS website and no router address has been
 ## Features
 
 - Reads battery percentage and charging status from the router's local management interface.
-- Checks approximately every 3 minutes during normal operation; at 15% or lower, checks approximately once per minute.
+- Checks approximately every 3 minutes during normal operation; at 20% or lower, checks approximately once per minute.
 - Shows a warning at 15% or lower and an urgent alert at 10% or lower when the router is not charging.
-- Shows an estimated time to shutdown only when enough battery samples are available to estimate the drain rate.
+- Estimates the time remaining until the battery reaches approximately 5% (the script's estimated shutdown threshold), but only when enough battery samples are available. At 5% or lower, it warns that the router may shut down at any moment; the estimate is not a guarantee of the actual shutdown time.
 - Pauses background polling while the router management interface is open, avoiding conflicts with firmware that allows only one management session.
 - Lets you reopen the battery settings panel from the router interface.
 
