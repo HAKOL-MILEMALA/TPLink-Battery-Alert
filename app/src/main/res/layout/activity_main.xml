@@ -225,6 +225,23 @@
                 android:layout_height="48dp"
                 android:text="אשר הצגה מעל אפליקציות" />
 
+            <TextView
+                android:id="@+id/sleepKillStatusText"
+                android:layout_width="match_parent"
+                android:layout_height="wrap_content"
+                android:text="רשימת ההפעלה של המולטימדיה (TS10/TS10S): לא נבדקה."
+                android:textColor="#526579"
+                android:textSize="13sp"
+                android:lineSpacingExtra="2dp"
+                android:paddingTop="12dp"
+                android:paddingBottom="8dp" />
+
+            <Button
+                android:id="@+id/sleepKillButton"
+                android:layout_width="match_parent"
+                android:layout_height="48dp"
+                android:text="הוסף לרשימת ההפעלה של המולטימדיה" />
+
             <Button
                 android:id="@+id/bootDiagnosticsButton"
                 android:layout_width="match_parent"
@@ -280,7 +297,7 @@
             android:id="@+id/downloadUpdateButton"
             android:layout_width="match_parent"
             android:layout_height="52dp"
-            android:text="הורד עדכון בדפדפן"
+            android:text="הורד והתקן עדכון"
             android:textStyle="bold"
             android:layout_marginTop="8dp"
             android:visibility="gone" />

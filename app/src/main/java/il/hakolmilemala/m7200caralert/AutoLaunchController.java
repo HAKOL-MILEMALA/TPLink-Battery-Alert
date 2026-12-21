@@ -400,6 +400,7 @@ public final class AutoLaunchController {
         text.append("אופטימיזציית סוללה: ")
                 .append(isIgnoringBatteryOptimizations(context) ? "ללא הגבלה" : "פעילה (מומלץ לבטל)")
                 .append("\n\n");
+        text.append(SleepKillWhitelist.describeStatus(context)).append("\n\n");
         text.append("אם הפתיחה עדיין לא עובדת: אשר Autostart/Startup בהגדרות היצרן, "
                 + "ופתח את האפליקציה פעם אחת אחרי כל התקנה.");
         return text.toString();

@@ -20,8 +20,8 @@ There is no guaranteed response or remediation timeline.
 - The router administrator password is stored encrypted using Android Keystore-backed encryption.
 - The app reads battery information from the router's local management interface. It does not upload the password or battery readings to the project maintainers.
 - The router's local management interface may use HTTP, depending on the router firmware. Use the app only while connected to a trusted router network.
-- Update checks retrieve public release metadata from GitHub over HTTPS. APK downloads are opened in the device's browser from the project's official GitHub Releases assets.
-- The app does not download APKs itself, invoke the package installer, or request REQUEST_INSTALL_PACKAGES permission. Android and the browser handle the user's download and installation confirmation.
+- Update checks retrieve public release metadata from GitHub over HTTPS. APK updates are downloaded by the app only from the project's official GitHub Releases assets.
+- Downloaded APKs are verified against the SHA-256 digest published by GitHub before the system installer is opened. The user always confirms the installation in Android; the app cannot install silently.
 
 
 ## Browser userscript security notes

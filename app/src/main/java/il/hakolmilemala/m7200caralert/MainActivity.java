@@ -21,6 +21,10 @@ import android.widget.Switch;
 import android.widget.TextView;
 import android.widget.Toast;
 
+import androidx.core.content.FileProvider;
+
+import java.io.File;
+
 
 import java.text.SimpleDateFormat;
 import java.util.Date;
@@ -30,6 +34,9 @@ public final class MainActivity extends Activity {
     private static final String GITHUB_URL =
             "https://github.com/HAKOL-MILEMALA/TPLink-Battery-Alert";
     private static final int REQUEST_POST_NOTIFICATIONS = 4702;
+    private static final int REQUEST_PICK_TCFG_FOLDER = 4704;
+    private static final String UPDATE_PREFS = "app_updates";
+    private static final String KEY_PENDING_INSTALL = "pending_install_path";
 
     /** Used by {@link AutoLaunchController} to avoid re-opening a visible app. */
     public static volatile boolean isVisible;
@@ -41,15 +48,18 @@ public final class MainActivity extends Activity {
     private TextView appVersionText;
     private TextView updateStatusText;
     private Button checkUpdatesButton;
-    private Button openUpdateBrowserButton;
+    private Button downloadUpdateButton;
     private TextView autoLaunchStatusText;
     private Switch launchOnBootSwitch;
     private Switch launchOnWakeSwitch;
     private TextView overlayPermissionText;
     private Button overlayPermissionButton;
+    private TextView sleepKillStatusText;
+    private Button sleepKillButton;
 
     private boolean pendingMonitoringStartAfterPermission;
     private boolean updateCheckInProgress;
+    private boolean updateDownloadInProgress;
     private boolean syncingAutoLaunchSwitches;
     private UpdateChecker.UpdateInfo availableUpdate;
 
@@ -74,12 +84,14 @@ public final class MainActivity extends Activity {
         appVersionText = findViewById(R.id.appVersionText);
         updateStatusText = findViewById(R.id.updateStatusText);
         checkUpdatesButton = findViewById(R.id.checkUpdatesButton);
-        openUpdateBrowserButton = findViewById(R.id.downloadUpdateButton);
+        downloadUpdateButton = findViewById(R.id.downloadUpdateButton);
         autoLaunchStatusText = findViewById(R.id.autoLaunchStatusText);
         launchOnBootSwitch = findViewById(R.id.launchOnBootSwitch);
         launchOnWakeSwitch = findViewById(R.id.launchOnWakeSwitch);
         overlayPermissionText = findViewById(R.id.overlayPermissionText);
         overlayPermissionButton = findViewById(R.id.overlayPermissionButton);
+        sleepKillStatusText = findViewById(R.id.sleepKillStatusText);
+        sleepKillButton = findViewById(R.id.sleepKillButton);
 
         Button startButton = findViewById(R.id.startButton);
         Button stopButton = findViewById(R.id.stopButton);
@@ -97,9 +109,10 @@ public final class MainActivity extends Activity {
         howToButton.setOnClickListener(v -> showSetupGuide());
         backgroundSettingsButton.setOnClickListener(v -> openBackgroundPermissionSettings());
         checkUpdatesButton.setOnClickListener(v -> checkForUpdates(true));
-        openUpdateBrowserButton.setOnClickListener(v -> openUpdateInBrowser());
+        downloadUpdateButton.setOnClickListener(v -> downloadAndInstallUpdate());
         overlayPermissionButton.setOnClickListener(v -> openOverlayPermissionSettings());
         bootDiagnosticsButton.setOnClickListener(v -> showBootDiagnostics());
+        sleepKillButton.setOnClickListener(v -> onSleepKillButtonClicked());
 
         launchOnBootSwitch.setOnCheckedChangeListener((button, checked) -> {
             if (syncingAutoLaunchSwitches) return;
@@ -122,7 +135,7 @@ public final class MainActivity extends Activity {
             passwordInput.setHint("הסיסמה כבר שמורה. אפשר להשאיר ריק.");
         }
 
-        openUpdateBrowserButton.setVisibility(View.GONE);
+        downloadUpdateButton.setVisibility(View.GONE);
         updateStatusText.setText("אפשר לבדוק עדכונים בכל רגע. בנוסף מתבצעת בדיקה אוטומטית ברקע אחת לשבוע.");
         refreshAutoLaunchUi();
         handleAutoLaunchIntent(getIntent());
@@ -148,6 +161,7 @@ public final class MainActivity extends Activity {
     protected void onResume() {
         super.onResume();
         isVisible = true;
+        resumePendingInstallIfAllowed();
         handler.removeCallbacks(refreshStatus);
         handler.post(refreshStatus);
         refreshAutoLaunchUi();
@@ -180,6 +194,28 @@ public final class MainActivity extends Activity {
     protected void onDestroy() {
         handler.removeCallbacks(refreshStatus);
         super.onDestroy();
+    }
+
+    @Override
+    protected void onActivityResult(int requestCode, int resultCode, Intent data) {
+        super.onActivityResult(requestCode, resultCode, data);
+        if (requestCode != REQUEST_PICK_TCFG_FOLDER) return;
+        if (resultCode != RESULT_OK || data == null || data.getData() == null) {
+            Toast.makeText(this, "לא נבחרה תיקייה. לא שונה שום דבר.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        String problem = SleepKillWhitelist.acceptPickedFolder(this, data.getData());
+        if (problem != null) {
+            new AlertDialog.Builder(this)
+                    .setTitle("התיקייה לא התקבלה")
+                    .setMessage(problem)
+                    .setPositiveButton("הבנתי", null)
+                    .show();
+            refreshSleepKillUi();
+            return;
+        }
+        confirmSleepKillRegistration();
     }
 
     @Override
@@ -460,6 +496,142 @@ public final class MainActivity extends Activity {
         overlayPermissionText.setTextColor(overlayGranted ? 0xFF176B45 : 0xFFC0392B);
         overlayPermissionButton.setText(overlayGranted ? "ההרשאה מאושרת" : "אשר הצגה מעל אפליקציות");
         overlayPermissionButton.setEnabled(!overlayGranted);
+
+        refreshSleepKillUi();
+    }
+
+    private void refreshSleepKillUi() {
+        if (sleepKillStatusText == null) return;
+        SleepKillWhitelist.Status status = SleepKillWhitelist.inspect(this);
+        if (status.problem != null) {
+            sleepKillStatusText.setText("רשימת ההפעלה של המולטימדיה: " + status.problem);
+            sleepKillStatusText.setTextColor(0xFFC0392B);
+            sleepKillButton.setEnabled(false);
+            sleepKillButton.setText("הרישום מושבת מטעמי בטיחות");
+            return;
+        }
+        sleepKillButton.setEnabled(true);
+        if (status.hasAccess && status.registered) {
+            sleepKillStatusText.setText(
+                    "האפליקציה רשומה ברשימת ההפעלה של המולטימדיה ✓ "
+                            + "הגישה היא רק לתיקיית .Tcfg.");
+            sleepKillStatusText.setTextColor(0xFF176B45);
+            sleepKillButton.setText("כבר רשומה ✓ (לחיצה לא תשנה כלום)");
+        } else if (!status.hasAccess && SleepKillWhitelist.lastRegisteredTime(this) > 0L) {
+            sleepKillStatusText.setText(
+                    "האפליקציה נרשמה ברשימת ההפעלה של המולטימדיה ✓ "
+                            + "(הגישה לתיקייה בוטלה, וזה תקין — הרישום נשאר בקובץ).");
+            sleepKillStatusText.setTextColor(0xFF176B45);
+            sleepKillButton.setText("הוסף לרשימת ההפעלה של המולטימדיה");
+        } else {
+            sleepKillStatusText.setText(
+                    "במולטימדיות TS10/TS10S המערכת סוגרת בכוח אפליקציות בכיבוי סוויץ', "
+                            + "חוץ מאלה שרשומות בקובץ sleepKillPackage.cfg. "
+                            + "הכפתור מוסיף את האפליקציה לסוף הרשימה בלבד, בלי לגעת בשום שורה קיימת.");
+            sleepKillStatusText.setTextColor(0xFF526579);
+            sleepKillButton.setText("הוסף לרשימת ההפעלה של המולטימדיה");
+        }
+    }
+
+    private void onSleepKillButtonClicked() {
+        SleepKillWhitelist.Status status = SleepKillWhitelist.inspect(this);
+        if (status.problem != null) {
+            new AlertDialog.Builder(this)
+                    .setTitle("לא נוגעים בקובץ")
+                    .setMessage(status.problem + "\n\nלא בוצע שום שינוי.")
+                    .setPositiveButton("הבנתי", null)
+                    .show();
+            return;
+        }
+        if (status.hasAccess && status.registered) {
+            Toast.makeText(this, "האפליקציה כבר רשומה. לא שונה שום דבר.",
+                    Toast.LENGTH_LONG).show();
+            return;
+        }
+        if (!status.hasAccess) {
+            Toast.makeText(this,
+                    "בחר את תיקיית .Tcfg ואשר גישה אליה בלבד.",
+                    Toast.LENGTH_LONG).show();
+            try {
+                startActivityForResult(
+                        SleepKillWhitelist.createFolderPickerIntent(),
+                        REQUEST_PICK_TCFG_FOLDER);
+            } catch (Exception error) {
+                new AlertDialog.Builder(this)
+                        .setTitle("לא הצלחתי לפתוח בחירת תיקייה")
+                        .setMessage("במולטימדיה הזו לא נפתח מסך בחירת התיקיות של אנדרואיד. "
+                                + "לא שונה שום דבר.")
+                        .setPositiveButton("הבנתי", null)
+                        .show();
+            }
+            return;
+        }
+        confirmSleepKillRegistration();
+    }
+
+    private void confirmSleepKillRegistration() {
+        SleepKillWhitelist.Status status = SleepKillWhitelist.inspect(this);
+        if (status.problem != null) {
+            new AlertDialog.Builder(this)
+                    .setTitle("לא נוגעים בקובץ")
+                    .setMessage(status.problem + "\n\nלא בוצע שום שינוי.")
+                    .setPositiveButton("הבנתי", null)
+                    .show();
+            return;
+        }
+        if (status.registered) {
+            Toast.makeText(this, "האפליקציה כבר רשומה. לא שונה שום דבר.",
+                    Toast.LENGTH_LONG).show();
+            refreshSleepKillUi();
+            return;
+        }
+        String details = status.fileExists
+                ? "הקובץ קיים (" + status.fileSize + " בתים, "
+                        + status.lineCount + " שורות). "
+                        + "לפני הכתיבה יישמר גיבוי מדויק שלו בתוך האפליקציה, "
+                        + "ואז תתווסף שורה אחת בלבד לסוף הקובץ:\n"
+                        + getPackageName()
+                        + "\n\nשום שורה קיימת לא תשונה, לא תימחק ולא תזוז. "
+                        + "אחרי הכתיבה הקובץ ייקרא שוב וייבדק בת־בת."
+                : "הקובץ עדיין לא קיים, ולכן ייווצר קובץ חדש עם שורה אחת בלבד:\n"
+                        + getPackageName()
+                        + "\n\nשום קובץ קיים לא יידרס.";
+        new AlertDialog.Builder(this)
+                .setTitle("להוסיף לרשימת ההפעלה?")
+                .setMessage(details)
+                .setPositiveButton("כן, הוסף שורה אחת", (dialog, which) ->
+                        runSleepKillRegistration())
+                .setNegativeButton("ביטול", null)
+                .show();
+    }
+
+    private void runSleepKillRegistration() {
+        sleepKillButton.setEnabled(false);
+        new Thread(() -> {
+            SleepKillWhitelist.Result result = SleepKillWhitelist.register(this);
+            runOnUiThread(() -> {
+                if (isFinishing()) return;
+                refreshSleepKillUi();
+                AlertDialog.Builder builder = new AlertDialog.Builder(this)
+                        .setTitle(result.success ? "הרישום הושלם ✓" : "הרישום לא בוצע")
+                        .setMessage(result.message
+                                + (result.success
+                                        ? "\n\nעכשיו כבה סוויץ', חכה כמה דקות, והדלק — "
+                                                + "האפליקציה אמורה להיפתח לבד."
+                                        : ""))
+                        .setPositiveButton("סגור", null);
+                if (result.success && SleepKillWhitelist.hasFolderAccess(this)) {
+                    builder.setNeutralButton("בטל גישה לתיקייה", (dialog, which) -> {
+                        SleepKillWhitelist.releaseFolderAccess(this);
+                        refreshSleepKillUi();
+                        Toast.makeText(this,
+                                "הגישה לתיקייה בוטלה. הרישום נשאר בקובץ.",
+                                Toast.LENGTH_LONG).show();
+                    });
+                }
+                builder.show();
+            });
+        }, "sleepkill-register").start();
     }
 
     private void openOverlayPermissionSettings() {
@@ -543,7 +715,7 @@ public final class MainActivity extends Activity {
 
         updateCheckInProgress = true;
         checkUpdatesButton.setEnabled(false);
-        openUpdateBrowserButton.setVisibility(View.GONE);
+        downloadUpdateButton.setVisibility(View.GONE);
         availableUpdate = null;
         updateStatusText.setText("בודק אם קיימת גרסה חדשה…");
 
@@ -556,17 +728,17 @@ public final class MainActivity extends Activity {
                     if (isFinishing()) return;
                     availableUpdate = found;
                     if (found == null) {
-                        openUpdateBrowserButton.setVisibility(View.GONE);
+                        downloadUpdateButton.setVisibility(View.GONE);
                         updateStatusText.setText(manual
                                 ? "האפליקציה מעודכנת ✅ (גרסה " + BuildConfig.VERSION_NAME + ")."
                                 : "לא נמצאה גרסה חדשה. האפליקציה מעודכנת.");
                     } else {
-                        openUpdateBrowserButton.setVisibility(View.VISIBLE);
-                        openUpdateBrowserButton.setEnabled(true);
+                        downloadUpdateButton.setVisibility(View.VISIBLE);
+                        downloadUpdateButton.setEnabled(true);
                         updateStatusText.setText(
                                 "נמצאה גרסה חדשה: " + found.version +
                                 "\nמותקנת כרגע: " + BuildConfig.VERSION_NAME +
-                                "\nלחץ על הכפתור כדי לפתוח את ההורדה בדפדפן."
+                                "\nלחץ על הכפתור להורדה והתקנה בלחיצה אחת."
                         );
                     }
                     updateCheckInProgress = false;
@@ -586,24 +758,108 @@ public final class MainActivity extends Activity {
         }, "battery-alert-update-check").start();
     }
 
-    private void openUpdateInBrowser() {
-        if (availableUpdate == null ||
-                !UpdateChecker.isTrustedDownloadUrl(availableUpdate.downloadUrl)) {
+    private void downloadAndInstallUpdate() {
+        if (availableUpdate == null || updateDownloadInProgress) return;
+        if (!UpdateChecker.isTrustedDownloadUrl(availableUpdate.downloadUrl)) {
             updateStatusText.setText("קישור ההורדה אינו תקין. בדוק שוב אם יש עדכון.");
             return;
         }
 
+        updateDownloadInProgress = true;
+        downloadUpdateButton.setEnabled(false);
+        checkUpdatesButton.setEnabled(false);
+        updateStatusText.setText("מוריד את גרסה " + availableUpdate.version + "…");
+
+        UpdateChecker.UpdateInfo update = availableUpdate;
+        new Thread(() -> {
+            try {
+                File apk = UpdateChecker.downloadApk(this, update);
+                runOnUiThread(() -> {
+                    if (isFinishing()) return;
+                    updateDownloadInProgress = false;
+                    downloadUpdateButton.setEnabled(true);
+                    checkUpdatesButton.setEnabled(true);
+                    updateStatusText.setText(
+                            "ההורדה הושלמה ונבדקה. פותח את מתקין Android…");
+                    requestInstallOrOpenInstaller(apk);
+                });
+            } catch (Exception error) {
+                runOnUiThread(() -> {
+                    if (isFinishing()) return;
+                    updateDownloadInProgress = false;
+                    downloadUpdateButton.setEnabled(true);
+                    checkUpdatesButton.setEnabled(true);
+                    updateStatusText.setText("הורדת העדכון נכשלה. אפשר לנסות שוב.");
+                    Toast.makeText(this, error.getMessage() == null
+                            ? "שגיאה בהורדת העדכון."
+                            : error.getMessage(), Toast.LENGTH_LONG).show();
+                });
+            }
+        }, "battery-alert-update-download").start();
+    }
+
+    private void requestInstallOrOpenInstaller(File apk) {
+        if (apk == null || !apk.isFile()) {
+            updateStatusText.setText("קובץ העדכון לא נמצא. נסה להוריד שוב.");
+            return;
+        }
+
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O
+                && !getPackageManager().canRequestPackageInstalls()) {
+            getSharedPreferences(UPDATE_PREFS, MODE_PRIVATE).edit()
+                    .putString(KEY_PENDING_INSTALL, apk.getAbsolutePath()).apply();
+
+            new AlertDialog.Builder(this)
+                    .setTitle("נדרשת הרשאת התקנה חד־פעמית")
+                    .setMessage("כדי להתקין את העדכון, אשר לאפליקציה להתקין קובץ APK. "
+                            + "במסך שייפתח הפעל את ״אפשר ממקור זה״ וחזור לכאן — "
+                            + "ההתקנה תמשיך לבד.")
+                    .setPositiveButton("פתיחת הגדרות", (dialog, which) -> {
+                        try {
+                            startActivity(new Intent(
+                                    Settings.ACTION_MANAGE_UNKNOWN_APP_SOURCES,
+                                    Uri.parse("package:" + getPackageName())));
+                        } catch (Exception error) {
+                            updateStatusText.setText("לא הצלחתי לפתוח את הגדרות ההתקנה.");
+                        }
+                    })
+                    .setNegativeButton("לא עכשיו", (dialog, which) ->
+                            updateStatusText.setText(
+                                    "העדכון הורד ונשמר. אפשר לאשר התקנה ולחזור לכאן."))
+                    .show();
+            return;
+        }
+
+        launchInstaller(apk);
+    }
+
+    private void resumePendingInstallIfAllowed() {
+        if (Build.VERSION.SDK_INT < Build.VERSION_CODES.O
+                || !getPackageManager().canRequestPackageInstalls()) return;
+
+        SharedPreferences prefs = getSharedPreferences(UPDATE_PREFS, MODE_PRIVATE);
+        String path = prefs.getString(KEY_PENDING_INSTALL, null);
+        if (path == null || path.isEmpty()) return;
+
+        prefs.edit().remove(KEY_PENDING_INSTALL).apply();
+        File apk = new File(path);
+        if (apk.isFile()) launchInstaller(apk);
+    }
+
+    private void launchInstaller(File apk) {
         try {
-            Intent browser = new Intent(Intent.ACTION_VIEW, Uri.parse(availableUpdate.downloadUrl));
-            browser.addCategory(Intent.CATEGORY_BROWSABLE);
-            startActivity(browser);
-            updateStatusText.setText(
-                    "הדפדפן נפתח להורדת גרסה " + availableUpdate.version +
-                    ". לאחר ההורדה פתח את קובץ ה-APK ואשר את ההתקנה."
-            );
+            Uri apkUri = FileProvider.getUriForFile(
+                    this, getPackageName() + ".fileprovider", apk);
+            Intent install = new Intent(Intent.ACTION_VIEW);
+            install.setDataAndType(apkUri, "application/vnd.android.package-archive");
+            install.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION);
+            install.addFlags(Intent.FLAG_ACTIVITY_NEW_TASK);
+            startActivity(install);
         } catch (Exception error) {
-            updateStatusText.setText("לא הצלחתי לפתוח דפדפן להורדת העדכון.");
-            Toast.makeText(this, "לא הצלחתי לפתוח את קישור ההורדה.", Toast.LENGTH_LONG).show();
+            updateStatusText.setText(
+                    "Android לא הצליח לפתוח את מתקין החבילות. אפשר לנסות שוב.");
+            Toast.makeText(this, "לא הצלחתי לפתוח את מתקין Android.",
+                    Toast.LENGTH_LONG).show();
         }
     }
 }
