@@ -2,7 +2,7 @@
 // ==UserScript==
 // @name         התראת סוללה ל-TP-Link
 // @namespace    HAKOL-MILEMALA
-// @version      2.2.3
+// @version      2.3.0
 // @description  ניטור סוללה לנתבים ניידים של TP-Link
 // @author       HAKOL-MILEMALA
 // @homepageURL  https://github.com/HAKOL-MILEMALA/TPLink-Battery-Alert
@@ -184,10 +184,12 @@
     const RESET_LEVEL = 20;
 
     const HISTORY_START_LEVEL = 20;
-    const SHUTDOWN_LEVEL = 5;
+    const SHUTDOWN_LEVEL = 3;
 
     const NORMAL_INTERVAL = 3 * 60 * 1000;
     const LOW_INTERVAL = 60 * 1000;
+    const CRITICAL_LEVEL = 5;
+    const CRITICAL_INTERVAL = 15 * 1000;
 
     const NETWORK_RETRY_BASE = 30 * 1000;
     const PASSWORD_WAIT_INTERVAL = 30 * 1000;
@@ -226,6 +228,7 @@
         alarm: 'tplink_mifi_alarm_state',
         history: 'tplink_mifi_history_v2',
         lastNotifiedLevel: 'tplink_mifi_last_notified_level_v1',
+        autoShutdownSent: 'tplink_mifi_auto_shutdown_sent_v1',
         notificationLock: 'tplink_mifi_notification_lock_v1',
         lastError: 'tplink_mifi_last_error',
         lastStatus: 'tplink_mifi_last_status'
@@ -1197,6 +1200,23 @@
         return result;
     }
 
+    // כיבוי הנתב דרך אותו API מוצפן: מודול reboot, פעולה 1 (powerOff).
+    // התשובה עלולה לא לחזור כי הנתב נכבה, ולכן לא מפענחים אותה.
+    async function invokeShutdown() {
+        await ensureLogin();
+
+        const payload = await encryptedPayload(
+            {
+                token: session.token,
+                module: 'reboot',
+                action: 1
+            },
+            session
+        );
+
+        await postRouter('web_cgi', payload);
+    }
+
     async function getStatus() {
         await ensureLogin();
 
@@ -1312,6 +1332,7 @@
     function resetBatteryTracking({wasCharging = false} = {}) {
         GM_setValue(K.history, null);
         GM_setValue(K.lastNotifiedLevel, null);
+        GM_setValue(K.autoShutdownSent, null);
 
         GM_setValue(K.alarm, {
             stage: 0,
@@ -2559,16 +2580,6 @@
 
     // ======================== חישוב זמן שנותר ========================
 
-    function numberInHebrew(value) {
-        const words = {
-            3: 'שלוש',
-            4: 'ארבע',
-            5: 'חמש'
-        };
-
-        return words[value] || String(value);
-    }
-
     function formatApproxDuration(minutes) {
         if (!Number.isFinite(minutes) || minutes < 0) {
             return '';
@@ -2612,10 +2623,7 @@
 
     function getBatteryForecast(level) {
         if (level <= SHUTDOWN_LEVEL) {
-            return (
-                `הנתב כבר באזור ${SHUTDOWN_LEVEL}% ומטה, ` +
-                'שבו הוא עלול להיכבות בכל רגע.'
-            );
+            return '';
         }
 
         const history = GM_getValue(K.history, null);
@@ -2669,15 +2677,7 @@
 
         if (!durationText) return '';
 
-        const countText = numberInHebrew(
-            intervals.length
-        );
-
-        return (
-            `לפי הזמן הממוצע של ${countText} הירידות האחרונות, ` +
-            `נשארו ${durationText} עד לאזור ${SHUTDOWN_LEVEL}% ` +
-            '(סף כיבוי משוער).'
-        );
+        return `זמן משוער לכיבוי: ${durationText}`;
     }
 
     // ======================== מניעת התראות כפולות ========================
@@ -2746,28 +2746,15 @@
     function createAlert(level, stage) {
         const urgent = stage >= 2;
 
-        const title = urgent
-            ? '🚨 התראת סוללה דחופה'
-            : '🔋 התראת סוללה';
+        const title = level <= SHUTDOWN_LEVEL
+            ? '🚨 הנתב נכבה'
+            : urgent
+                ? `🚨 סוללת נתב: ${level}% חבר למטען עכשיו!`
+                : `🔋 סוללת נתב: ${level}% חבר למטען`;
 
-        const instruction = urgent
-            ? 'סוללת הנתב חלשה מאוד. חבר אותו למטען בהקדם!'
-            : 'מומלץ לחבר את הנתב למטען.';
-
-        const forecast = getBatteryForecast(level);
-
-        const forecastText = forecast ||
-            (
-                level <= SHUTDOWN_LEVEL
-                    ? `הנתב באזור ${SHUTDOWN_LEVEL}% ומטה ועלול להיכבות בכל רגע.`
-                    : 'החיזוי יופיע לאחר שלוש ירידות של 1% שיימדדו.'
-            );
-
-        const body = [
-            `סוללת הנתב: ${level}%.`,
-            instruction,
-            forecastText
-        ].join('\n');
+        const body = level <= SHUTDOWN_LEVEL
+            ? 'חבר מטען והפעל'
+            : getBatteryForecast(level);
 
         notify(title, body, {
             tag: 'tplink-mifi-battery-alert',
@@ -2866,6 +2853,34 @@
 
         recordBatterySample(info);
 
+        const shutdownSentAt = Number(
+            GM_getValue(K.autoShutdownSent, 0)
+        );
+
+        // דגל ישן משתי דקות לא חוסם ניסיון נוסף:
+        // אם הדפדפן נסגר מיד אחרי קביעת הדגל,
+        // הכיבוי לא ייתקע לנצח.
+        if (
+            info.level <= SHUTDOWN_LEVEL &&
+            (
+                !shutdownSentAt ||
+                Date.now() - shutdownSentAt > 2 * 60 * 1000
+            )
+        ) {
+            GM_setValue(K.autoShutdownSent, Date.now());
+
+            invokeShutdown().catch(error => {
+                // אם הבקשה נכשלה לפני שהגיעה לנתב, ננסה שוב בבדיקה הבאה.
+                // אם הנתב נכבה, הבדיקה הבאה ממילא לא תצליח להתחבר.
+                GM_setValue(K.autoShutdownSent, null);
+
+                console.warn(
+                    '[התראת סוללה] בקשת הכיבוי האוטומטי נכשלה:',
+                    error && error.message ? error.message : String(error)
+                );
+            });
+        }
+
         let alarm = GM_getValue(K.alarm, null);
 
         if (!alarm || typeof alarm !== 'object') {
@@ -2957,10 +2972,17 @@
     }
 
     function nextPollDelay(info) {
-        return (
-            info.level <= HISTORY_START_LEVEL &&
-            !info.charging
-        )
+        if (info.charging) {
+            return NORMAL_INTERVAL;
+        }
+
+        // קרוב לכיבוי האוטומטי בודקים כל 15 שניות,
+        // כדי לא לפספס את חציית סף ה-3%.
+        if (info.level <= CRITICAL_LEVEL) {
+            return CRITICAL_INTERVAL;
+        }
+
+        return info.level <= HISTORY_START_LEVEL
             ? LOW_INTERVAL
             : NORMAL_INTERVAL;
     }
@@ -3016,6 +3038,15 @@
             const lastKnownLevel = Number(
                 lastStatus && lastStatus.level
             );
+
+            if (
+                lastStatus &&
+                Number.isFinite(lastKnownLevel) &&
+                lastKnownLevel <= CRITICAL_LEVEL &&
+                lastStatus.charging !== true
+            ) {
+                return CRITICAL_INTERVAL;
+            }
 
             if (
                 lastStatus &&
